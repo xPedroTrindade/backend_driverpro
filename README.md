@@ -23,6 +23,9 @@ npm run dev
 | `SUPABASE_URL`, `SUPABASE_SECRET_KEY` | Storage dos avatares (bucket privado `avatars`). Chave secreta, só no servidor. |
 | `GOOGLE_MAPS_API_KEY` | Rotas/distância (`/api/maps`). |
 | `SMTP_*` | Ainda não usado: o envio de e-mail é um stub. |
+| `INTEGRATION_API_KEY` | Chave do n8n (header `X-Integration-Key`). Sem ela, a integração WhatsApp fica desligada. |
+| `WHATSAPP_DRIVER_ID` | Motorista atendido pelo número de WhatsApp de teste (MVP). |
+| `N8N_QUOTE_WEBHOOK_URL` | Webhook do n8n que leva o orçamento ao passageiro. |
 
 ## Regras de negócio das corridas
 
@@ -41,6 +44,19 @@ corrida manual:        já nasce confirmada
 - **Notificações:** o motorista é avisado de pedido, confirmação, início e conclusão. O passageiro é avisado de orçamento, início e conclusão. No cancelamento, só a outra parte é avisada.
 - **"Hoje"** (resumo do dia, próxima corrida) é calculado no fuso de Brasília, não no UTC do servidor.
 
+## Integração WhatsApp (n8n) — MVP
+
+O passageiro pede e responde pelo WhatsApp, sem conta no app. O n8n recebe as mensagens e chama a API com uma **chave de integração** (não usa login de usuário). As regras continuam na API.
+
+| Rota | Quem chama | O que faz |
+|---|---|---|
+| `POST /api/integrations/whatsapp/requests` | n8n | `{ telefone, nome?, origem, destino, data, hora, distanciaKm? }`. Acha ou cria o contato pelo telefone, calcula a distância pelo Google (se não vier), confere folga e horário e cria a corrida em `aguardando_orcamento`. Responde `{ rideId, codigo, status, ... }`. |
+| `POST /api/integrations/whatsapp/replies` | n8n | `{ telefone, resposta, codigo? }`. Resposta por texto ("SIM"/"NAO"): acha a corrida pendente pelo telefone; sem código, só vale se houver uma. Com várias, responde 409 com a lista de `codigos`. |
+| `POST /api/integrations/whatsapp/rides/:rideId/reply` | n8n | `{ telefone, resposta: "aceitar" \| "recusar" }`. Só o telefone do passageiro da corrida pode responder. Aceite confirma; recusa cancela. Resposta repetida ou tardia → 409. |
+| webhook `N8N_QUOTE_WEBHOOK_URL` | API → n8n | Quando o motorista orça (pelo app) uma corrida de contato WhatsApp, a API envia `{ evento: "orcamento_enviado", rideId, codigo, telefone, valor, ... }` depois do commit. Falha no envio não desfaz o orçamento. |
+
+O contato do WhatsApp é um usuário passageiro com e-mail sintético (`wa<telefone>@whatsapp.driverpro.local`) e senha aleatória, ou seja, sem login possível. Mensagem repetida para o mesmo dia e hora é barrada pela `EXCLUDE` de horário (409). Fora do MVP: histórico de status, versões de orçamento e vários motoristas por número.
+
 ## Banco de dados
 
 - Esquema: `prisma/schema.prisma`. Migrations versionadas em `prisma/migrations/`.
@@ -54,7 +70,7 @@ corrida manual:        já nasce confirmada
 npm test
 ```
 
-São 57 testes de contrato, que falam só HTTP com a API, e 1 teste de unidade (fuso horário). Cada arquivo de teste sobe um **Postgres embutido** (`embedded-postgres`, mesma versão do Supabase), aplica as migrations reais e apaga tudo no fim. Não precisa de Docker nem de internet, e nunca toca no banco do Supabase. Na primeira execução o pacote extrai os binários do Postgres.
+São 73 testes de contrato, que falam só HTTP com a API (16 deles da integração WhatsApp, com um webhook falso do n8n), e 1 teste de unidade (fuso horário). Cada arquivo de teste sobe um **Postgres embutido** (`embedded-postgres`, mesma versão do Supabase), aplica as migrations reais e apaga tudo no fim. Não precisa de Docker nem de internet, e nunca toca no banco do Supabase. Na primeira execução o pacote extrai os binários do Postgres.
 
 ```bash
 npx tsc --noEmit     # checagem de tipos
