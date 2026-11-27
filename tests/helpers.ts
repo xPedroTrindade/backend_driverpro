@@ -86,9 +86,9 @@ export interface ApiResult<T = any> {
 export async function api(
   method: string,
   path: string,
-  opts: { token?: string; body?: unknown; form?: FormData } = {},
+  opts: { token?: string; body?: unknown; form?: FormData; headers?: Record<string, string> } = {},
 ): Promise<ApiResult> {
-  const headers: Record<string, string> = {};
+  const headers: Record<string, string> = { ...opts.headers };
   if (opts.token) headers.Authorization = `Bearer ${opts.token}`;
   let body: BodyInit | undefined;
   if (opts.form) {

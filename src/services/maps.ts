@@ -65,6 +65,42 @@ export async function computeRoutes(
 }
 
 // Autocomplete de endereços (Google Places API New)
+// Distância (km) da rota principal entre dois endereços em texto.
+// Usada pela integração WhatsApp, onde o passageiro digita os endereços.
+// Retorna null se não houver chave, se o Google falhar ou não achar rota.
+export async function distanceByAddress(origem: string, destino: string): Promise<number | null> {
+    const key = process.env.GOOGLE_MAPS_API_KEY;
+    if (!key) return null;
+    try {
+        const resp = await fetch('https://routes.googleapis.com/directions/v2:computeRoutes', {
+            method: 'POST',
+            headers: {
+                'Content-Type': 'application/json',
+                'X-Goog-Api-Key': key,
+                'X-Goog-FieldMask': 'routes.distanceMeters',
+            },
+            body: JSON.stringify({
+                origin: { address: origem },
+                destination: { address: destino },
+                travelMode: 'DRIVE',
+                languageCode: 'pt-BR',
+                regionCode: 'BR',
+            }),
+            signal: AbortSignal.timeout(8000),
+        });
+        if (!resp.ok) {
+            console.error('Google Routes (endereço) erro:', resp.status);
+            return null;
+        }
+        const json: any = await resp.json();
+        const metros = json.routes?.[0]?.distanceMeters;
+        return metros ? Math.round(metros / 10) / 100 : null;
+    } catch (err) {
+        console.error('Google Routes (endereço) falhou:', err);
+        return null;
+    }
+}
+
 export async function autocomplete(query: string): Promise<{ placeId: string; description: string }[]> {
     const key = process.env.GOOGLE_MAPS_API_KEY;
     if (!key) return [];

@@ -9,6 +9,7 @@ import * as rideService from '../services/rideService';
 import type { Papel } from '../services/rideService';
 import { calcularFinanceiro } from '../services/rideFinance';
 import { sendMail } from '../services/mailer';
+import { avisarOrcamento } from '../services/whatsapp';
 
 // HH:MM com hora e minuto válidos (o banco guarda TIME de verdade).
 const hora = z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/, 'Hora inválida. Use HH:MM.');
@@ -268,6 +269,9 @@ export const quoteRide = async (req: Request, res: Response): Promise<void> => {
 
     const updated = await rideService.quoteRide(ride, valor);
     if (!updated) { res.status(409).json({ error: 'Esta corrida não está aguardando orçamento.' }); return; }
+
+    // Passageiro do WhatsApp: o n8n envia o orçamento (depois do commit, sem bloquear).
+    void avisarOrcamento(updated);
 
     res.json(serialize(updated));
   } catch (err: any) {

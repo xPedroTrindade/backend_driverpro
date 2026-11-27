@@ -9,6 +9,7 @@ import unavailablePeriodRoutes from './routes/UnavailablePeriod';
 import notificationRoutes from './routes/Notification';
 import userRoutes from './routes/User';
 import mapsRoutes from './routes/Maps';
+import integrationRoutes from './routes/Integration';
 
 // App Express sem efeitos colaterais (não conecta no banco nem abre porta).
 // Quem sobe o servidor é o server.ts; os testes importam este arquivo direto.
@@ -25,6 +26,7 @@ app.use('/api/unavailable-periods', unavailablePeriodRoutes);
 app.use('/api/notifications', notificationRoutes);
 app.use('/api/users', userRoutes);
 app.use('/api/maps', mapsRoutes);
+app.use('/api/integrations', integrationRoutes);
 
 app.get('/health', (_req: Request, res: Response) => {
   res.json({ status: 'ok' });
