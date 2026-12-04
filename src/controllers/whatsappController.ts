@@ -2,6 +2,8 @@
 // Integração WhatsApp (chamada pelo n8n, autenticada por integrationAuth).
 //   POST /api/integrations/whatsapp/requests           pedido do passageiro
 //   POST /api/integrations/whatsapp/rides/:rideId/reply aceite ou recusa
+//   GET  /api/integrations/whatsapp/rides?telefone=     pedidos em aberto + motorista
+//   GET  /api/integrations/whatsapp/addresses?q=        sugestões de endereço
 // As regras de negócio são as mesmas do app (rideService): o n8n só repassa.
 // =============================================================================
 import { Request, Response } from 'express';
@@ -11,7 +13,7 @@ import { parseDate, parseTime, formatDate, formatTime } from '../lib/serialize';
 import { isUuid, isExclusionViolation } from '../lib/errors';
 import { hojeBrasil } from '../lib/time';
 import * as rideService from '../services/rideService';
-import { distanceByAddress } from '../services/maps';
+import { distanceByAddress, autocomplete } from '../services/maps';
 import { contatoPorTelefone, codigoDaCorrida, emailDoContato } from '../services/whatsapp';
 import { Prisma } from '@prisma/client';
 
@@ -50,17 +52,78 @@ const resumo = (ride: { id: string; status: string; valor: unknown; origem: stri
   distanciaKm: Number(ride.distanciaKm),
 });
 
+// MVP: o número do bot atende um motorista (WHATSAPP_DRIVER_ID no ambiente).
+async function motoristaDaIntegracao() {
+  const driverId = process.env.WHATSAPP_DRIVER_ID;
+  if (!driverId || !isUuid(driverId)) return null;
+  return prisma.driver.findUnique({
+    where: { id: driverId },
+    select: { id: true, userId: true, user: { select: { nome: true, telefone: true } } },
+  });
+}
+const SEM_MOTORISTA = 'Integração sem motorista configurado.';
+
+// Telefone salvo no cadastro -> número para link wa.me (com DDI 55 se faltar).
+const numeroWhatsapp = (tel: string) => {
+  const d = tel.replace(/\D/g, '');
+  return d.length === 10 || d.length === 11 ? `55${d}` : d;
+};
+
+// Corridas que ainda importam para o passageiro no WhatsApp.
+const STATUS_ABERTOS = ['aguardando_orcamento', 'aguardando_confirmacao', 'confirmada', 'em_andamento'] as const;
+
+// GET /api/integrations/whatsapp/rides?telefone=5519...
+// "Meus pedidos" e "Falar com o motorista" do menu do bot.
+export const listRidesWhatsapp = async (req: Request, res: Response): Promise<void> => {
+  try {
+    const tel = telefone.parse(req.query.telefone);
+    const driver = await motoristaDaIntegracao();
+    if (!driver) { res.status(503).json({ error: SEM_MOTORISTA }); return; }
+
+    const rides = await prisma.ride.findMany({
+      where: { passageiro: { email: emailDoContato(tel) }, status: { in: [...STATUS_ABERTOS] } },
+      orderBy: [{ data: 'asc' }, { hora: 'asc' }],
+      take: 10,
+    });
+    res.json({
+      motorista: { nome: driver.user.nome, whatsapp: numeroWhatsapp(driver.user.telefone) },
+      corridas: rides.map(resumo),
+    });
+  } catch (err: any) {
+    if (err.name === 'ZodError') { res.status(422).json({ error: err.issues[0].message }); return; }
+    console.error('Erro na integração WhatsApp (pedidos):', err);
+    res.status(500).json({ error: 'Erro interno do servidor.' });
+  }
+};
+
+const enderecoSchema = z.string().trim().min(3, 'Digite pelo menos 3 letras do endereço.').max(200);
+
+// GET /api/integrations/whatsapp/addresses?q=rua tal 100 indaiatuba
+// Sugestões para o passageiro escolher numa lista (evita endereço que não existe).
+export const addressSuggestionsWhatsapp = async (req: Request, res: Response): Promise<void> => {
+  try {
+    const q = enderecoSchema.parse(req.query.q);
+    const sugestoes = (await autocomplete(q)).slice(0, 5).map((s) => ({
+      endereco: s.description,
+      principal: s.mainText,
+      complemento: s.secondaryText,
+    }));
+    res.json({ sugestoes });
+  } catch (err: any) {
+    if (err.name === 'ZodError') { res.status(422).json({ error: err.issues[0].message }); return; }
+    if (err.status === 502) { res.status(502).json({ error: err.message }); return; }
+    console.error('Erro na integração WhatsApp (endereços):', err);
+    res.status(500).json({ error: 'Erro interno do servidor.' });
+  }
+};
+
 // POST /api/integrations/whatsapp/requests
 export const requestRideWhatsapp = async (req: Request, res: Response): Promise<void> => {
   try {
     const data = requestSchema.parse(req.body);
 
-    // MVP: um número de WhatsApp de teste atende um motorista (configurado no ambiente).
-    const driverId = process.env.WHATSAPP_DRIVER_ID;
-    const driver = driverId && isUuid(driverId)
-      ? await prisma.driver.findUnique({ where: { id: driverId }, select: { id: true, userId: true, user: { select: { nome: true } } } })
-      : null;
-    if (!driver) { res.status(503).json({ error: 'Integração sem motorista configurado.' }); return; }
+    const driver = await motoristaDaIntegracao();
+    if (!driver) { res.status(503).json({ error: SEM_MOTORISTA }); return; }
 
     if (data.data < hojeBrasil()) { res.status(422).json({ error: 'A data já passou.' }); return; }
 

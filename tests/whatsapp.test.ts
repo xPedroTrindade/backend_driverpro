@@ -213,6 +213,46 @@ test('resposta por texto sem corrida pendente ou com código de outro passageiro
   assert.equal(r.status, 404);
 });
 
+// Menu do bot: "Meus pedidos" e "Falar com o motorista".
+const meusPedidos = (tel: string, headers: Record<string, string> = H) =>
+  api('GET', `/api/integrations/whatsapp/rides?telefone=${tel}`, { headers });
+
+test('meus pedidos lista só as corridas em aberto do telefone, com o contato do motorista', async () => {
+  const tel = '5511933332222';
+  const a = await pedir(pedido({ telefone: tel }));
+  const b = await pedir(pedido({ telefone: tel }));
+  await orcar(b.body.rideId, 120);
+  const c = await pedir(pedido({ telefone: tel }));
+  await responder(c.body.rideId, 'recusar', tel); // cancelada: some da lista
+  await pedir(pedido({ telefone: '5511922221111' })); // outro passageiro
+
+  const r = await meusPedidos(tel);
+  assert.equal(r.status, 200, JSON.stringify(r.body));
+  assert.deepEqual(r.body.corridas.map((x: any) => x.rideId).sort(), [a.body.rideId, b.body.rideId].sort());
+  const orcada = r.body.corridas.find((x: any) => x.rideId === b.body.rideId);
+  assert.equal(orcada.status, 'aguardando_confirmacao');
+  assert.equal(orcada.valor, 120);
+  assert.equal(orcada.codigo, b.body.codigo);
+  // Telefone do cadastro (11999999999) vira número com DDI para o link wa.me
+  assert.deepEqual(r.body.motorista, { nome: 'MotoristaZap', whatsapp: '5511999999999' });
+});
+
+test('meus pedidos: telefone sem corridas -> lista vazia; telefone inválido -> 422; sem chave -> 401', async () => {
+  const r = await meusPedidos('5511911110000');
+  assert.equal(r.status, 200);
+  assert.deepEqual(r.body.corridas, []);
+  assert.equal((await meusPedidos('abc')).status, 422);
+  assert.equal((await meusPedidos('5511911110000', {})).status, 401);
+});
+
+test('sugestões de endereço: valida o texto; sem chave do Google devolve lista vazia', async () => {
+  const buscar = (q: string) => api('GET', `/api/integrations/whatsapp/addresses?q=${encodeURIComponent(q)}`, { headers: H });
+  assert.equal((await buscar('ab')).status, 422);
+  const r = await buscar('Rua A, 100');
+  assert.equal(r.status, 200, JSON.stringify(r.body));
+  assert.deepEqual(r.body, { sugestoes: [] });
+});
+
 test('resposta inválida, corrida inexistente ou id malformado', async () => {
   const { body } = await pedir(pedido());
   assert.equal((await responder(body.rideId, 'talvez')).status, 422);

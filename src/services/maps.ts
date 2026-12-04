@@ -109,7 +109,14 @@ async function googleFailure(api: string, resp: Response, message: string): Prom
     throw { status: 502, message };
 }
 
-export async function autocomplete(query: string): Promise<{ placeId: string; description: string }[]> {
+export interface AddressSuggestion {
+    placeId: string;
+    description: string;
+    mainText: string; // ex.: "Rua Pedro de Toledo, 1000"
+    secondaryText: string; // ex.: "Jardim Dom Bosco, Indaiatuba - SP, Brasil"
+}
+
+export async function autocomplete(query: string): Promise<AddressSuggestion[]> {
     const key = process.env.GOOGLE_MAPS_API_KEY;
     if (!key) return [];
 
@@ -124,10 +131,16 @@ export async function autocomplete(query: string): Promise<{ placeId: string; de
     const suggestions: any[] = Array.isArray(json.suggestions) ? json.suggestions : [];
     return suggestions
         .filter((s) => s.placePrediction)
-        .map((s) => ({
-            placeId: s.placePrediction.placeId,
-            description: s.placePrediction.text?.text ?? '',
-        }));
+        .map((s) => {
+            const p = s.placePrediction;
+            const description = p.text?.text ?? '';
+            return {
+                placeId: p.placeId,
+                description,
+                mainText: p.structuredFormat?.mainText?.text ?? description,
+                secondaryText: p.structuredFormat?.secondaryText?.text ?? '',
+            };
+        });
 }
 
 // Detalhes de um lugar (coordenadas) pelo placeId
