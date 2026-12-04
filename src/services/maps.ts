@@ -94,7 +94,7 @@ export async function routeByAddress(origem: string, destino: string): Promise<{
                 languageCode: 'pt-BR',
                 regionCode: 'BR',
             }),
-            signal: AbortSignal.timeout(8000),
+            signal: AbortSignal.timeout(15000), // folga para rotas longas (centenas de km)
         });
         if (!resp.ok) {
             console.error('Google Routes (endereço) erro:', resp.status, (await resp.text().catch(() => '')).slice(0, 300));

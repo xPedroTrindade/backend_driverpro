@@ -70,6 +70,24 @@ test('PUT pricing: dono altera; limites validados; outros 403', async () => {
   assert.equal((await api('PUT', `/api/drivers/${motorista.driverId}/pricing`, { token: outro.token, body: { precoKm: 1 } })).status, 403);
 });
 
+test('PUT pricing: preço do combustível fica salvo no perfil e volta no GET (sem apagar o preço/km)', async () => {
+  const r = await api('PUT', `/api/drivers/${motorista.driverId}/pricing`, { token: motorista.token, body: { combustivelPreco: 6.19 } });
+  assert.equal(r.status, 200, JSON.stringify(r.body));
+  const perfil = await api('GET', `/api/drivers/${motorista.driverId}`, { token: motorista.token });
+  assert.equal(perfil.body.combustivelPreco, 6.19);
+  assert.equal(perfil.body.precoKm, 4.2); // continua o do teste anterior
+  // Os dois juntos
+  const both = await api('PUT', `/api/drivers/${motorista.driverId}/pricing`, { token: motorista.token, body: { precoKm: 3, combustivelPreco: 5.5 } });
+  assert.equal(both.body.precoKm, 3);
+  assert.equal(both.body.combustivelPreco, 5.5);
+  // Vazio ou inválido -> 422
+  assert.equal((await api('PUT', `/api/drivers/${motorista.driverId}/pricing`, { token: motorista.token, body: {} })).status, 422);
+  assert.equal((await api('PUT', `/api/drivers/${motorista.driverId}/pricing`, { token: motorista.token, body: { combustivelPreco: 0 } })).status, 422);
+  // Listagem pública não mostra o combustível
+  const lista = await api('GET', '/api/drivers', { token: outro.token });
+  assert.equal(lista.body.find((d: any) => d._id === motorista.driverId).combustivelPreco, undefined);
+});
+
 test('PUT availability alterna disponível/indisponível', async () => {
   const a = await api('PUT', `/api/drivers/${outro.driverId}/availability`, { token: outro.token });
   assert.deepEqual(a.body, { disponivel: false });

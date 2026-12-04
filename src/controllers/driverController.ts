@@ -14,7 +14,7 @@ export const listDrivers = async (req: Request, res: Response): Promise<void> =>
   try {
     // Visão pública: sem email do motorista e sem dados financeiros (lucroTotal)
     const drivers = await prisma.driver.findMany({
-      omit: { lucroTotal: true },
+      omit: { lucroTotal: true, combustivelPreco: true },
       include: { user: { select: { id: true, nome: true, avatarUrl: true } }, vehicle: true },
       orderBy: { createdAt: 'asc' },
     });
@@ -32,9 +32,12 @@ export const listDrivers = async (req: Request, res: Response): Promise<void> =>
   }
 };
 
+// Padrões do orçamento no perfil: preço por km e preço do combustível (os dois opcionais,
+// mas ao menos um precisa vir). Consumo do carro fica no veículo.
 const pricingSchema = z.object({
-  precoKm: z.number().positive('Preço deve ser maior que zero.').max(50, 'Preço máximo: R$ 50/km.'),
-});
+  precoKm: z.number().positive('Preço deve ser maior que zero.').max(50, 'Preço máximo: R$ 50/km.').optional(),
+  combustivelPreco: z.number().positive('Combustível deve ser maior que zero.').max(100, 'Preço do combustível inválido.').optional(),
+}).refine((d) => d.precoKm !== undefined || d.combustivelPreco !== undefined, { message: 'Informe o preço por km ou o do combustível.' });
 
 // 3.1 — GET /api/drivers/:driverId
 export const getDriver = async (req: Request, res: Response): Promise<void> => {
@@ -54,8 +57,8 @@ export const getDriver = async (req: Request, res: Response): Promise<void> => {
 // 3.3 — PUT /api/drivers/:driverId/pricing
 export const updatePricing = async (req: Request, res: Response): Promise<void> => {
   try {
-    const { precoKm } = pricingSchema.parse(req.body);
-    const driver = await prisma.driver.update({ where: { id: req.params.driverId as string }, data: { precoKm } });
+    const data = pricingSchema.parse(req.body);
+    const driver = await prisma.driver.update({ where: { id: req.params.driverId as string }, data });
     res.json(serialize(driver));
   } catch (err: any) {
     if (err.name === 'ZodError') { res.status(422).json({ error: err.issues[0].message }); return; }

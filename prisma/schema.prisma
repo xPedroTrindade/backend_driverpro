@@ -70,6 +70,8 @@ model Driver {
   id              String   @id @default(uuid()) @db.Uuid
   userId          String   @unique @map("user_id") @db.Uuid
   precoKm         Decimal  @default(0) @map("preco_km") @db.Decimal(8, 2)
+  // Preço do combustível padrão (R$/l) para a calculadora do orçamento.
+  combustivelPreco Decimal? @map("combustivel_preco") @db.Decimal(8, 2)
   contaVerificada Boolean  @default(false) @map("conta_verificada")
   disponivel      Boolean  @default(true)
   totalCorridas   Int      @default(0) @map("total_corridas")
