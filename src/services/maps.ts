@@ -89,7 +89,7 @@ export async function distanceByAddress(origem: string, destino: string): Promis
             signal: AbortSignal.timeout(8000),
         });
         if (!resp.ok) {
-            console.error('Google Routes (endereço) erro:', resp.status);
+            console.error('Google Routes (endereço) erro:', resp.status, (await resp.text().catch(() => '')).slice(0, 300));
             return null;
         }
         const json: any = await resp.json();
@@ -101,6 +101,14 @@ export async function distanceByAddress(origem: string, destino: string): Promis
     }
 }
 
+// Erro do Google: registra o motivo no log (sem a chave) e devolve 502 para o
+// app avisar o usuário. Antes a busca falhava em silêncio e parecia "sem resultados".
+async function googleFailure(api: string, resp: Response, message: string): Promise<never> {
+    const detail = (await resp.text().catch(() => '')).slice(0, 300);
+    console.error(`Google ${api} erro ${resp.status}:`, detail);
+    throw { status: 502, message };
+}
+
 export async function autocomplete(query: string): Promise<{ placeId: string; description: string }[]> {
     const key = process.env.GOOGLE_MAPS_API_KEY;
     if (!key) return [];
@@ -110,7 +118,7 @@ export async function autocomplete(query: string): Promise<{ placeId: string; de
         headers: { 'Content-Type': 'application/json', 'X-Goog-Api-Key': key },
         body: JSON.stringify({ input: query, includedRegionCodes: ['br'], languageCode: 'pt-BR' }),
     });
-    if (!resp.ok) return [];
+    if (!resp.ok) await googleFailure('Places autocomplete', resp, 'A busca de endereços está indisponível no momento.');
 
     const json: any = await resp.json();
     const suggestions: any[] = Array.isArray(json.suggestions) ? json.suggestions : [];
@@ -130,7 +138,8 @@ export async function placeDetails(placeId: string): Promise<{ lat: number; lon:
     const resp = await fetch(`https://places.googleapis.com/v1/places/${encodeURIComponent(placeId)}`, {
         headers: { 'X-Goog-Api-Key': key, 'X-Goog-FieldMask': 'location,formattedAddress,displayName' },
     });
-    if (!resp.ok) return null;
+    if (resp.status === 404) return null;
+    if (!resp.ok) await googleFailure('Places details', resp, 'Não foi possível consultar o endereço no momento.');
 
     const json: any = await resp.json();
     if (!json.location) return null;

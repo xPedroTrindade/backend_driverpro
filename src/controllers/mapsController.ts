@@ -28,8 +28,8 @@ export const getAutocomplete = async (req: Request, res: Response): Promise<void
         if (q.length < 3) { res.json([]); return; }
         const results = await autocomplete(q);
         res.json(results);
-    } catch {
-        res.status(500).json({ error: 'Erro no autocomplete.' });
+    } catch (err: any) {
+        res.status(err.status ?? 500).json({ error: err.message ?? 'Erro no autocomplete.' });
     }
 };
 
@@ -39,7 +39,7 @@ export const getPlace = async (req: Request, res: Response): Promise<void> => {
         const place = await placeDetails(String(req.params.placeId));
         if (!place) { res.status(404).json({ error: 'Local não encontrado.' }); return; }
         res.json(place);
-    } catch {
-        res.status(500).json({ error: 'Erro ao buscar local.' });
+    } catch (err: any) {
+        res.status(err.status ?? 500).json({ error: err.message ?? 'Erro ao buscar local.' });
     }
 };
