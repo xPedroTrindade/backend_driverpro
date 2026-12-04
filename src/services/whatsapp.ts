@@ -51,8 +51,15 @@ export async function contatoPorTelefone(telefone: string, nome: string, driverI
 
 type Ride = Prisma.RideGetPayload<{}>;
 
+// Eventos enviados ao n8n para avisar o passageiro do WhatsApp.
+export type EventoWhatsapp = 'orcamento_enviado' | 'corrida_cancelada';
+
 // Chamado depois do commit do orçamento. Não lança erro.
-export async function avisarOrcamento(ride: Ride): Promise<void> {
+export const avisarOrcamento = (ride: Ride) => avisarPassageiroWhatsapp('orcamento_enviado', ride);
+
+// Chamado depois do commit (orçamento, cancelamento pelo motorista...). Não lança erro.
+// Só dispara para contatos do WhatsApp; passageiro do app recebe a notificação in-app.
+export async function avisarPassageiroWhatsapp(evento: EventoWhatsapp, ride: Ride): Promise<void> {
   const url = process.env.N8N_QUOTE_WEBHOOK_URL;
   if (!url || !ride.passageiroId) return;
   try {
@@ -69,7 +76,7 @@ export async function avisarOrcamento(ride: Ride): Promise<void> {
         'X-Integration-Key': process.env.INTEGRATION_API_KEY ?? '',
       },
       body: JSON.stringify({
-        evento: 'orcamento_enviado',
+        evento,
         rideId: ride.id,
         codigo: codigoDaCorrida(ride.id),
         telefone: passageiro.telefone,
@@ -83,8 +90,8 @@ export async function avisarOrcamento(ride: Ride): Promise<void> {
       }),
       signal: AbortSignal.timeout(5000),
     });
-    if (!resp.ok) console.error('Webhook n8n (orçamento) respondeu', resp.status);
+    if (!resp.ok) console.error(`Webhook n8n (${evento}) respondeu`, resp.status);
   } catch (err) {
-    console.error('Webhook n8n (orçamento) falhou:', err);
+    console.error(`Webhook n8n (${evento}) falhou:`, err);
   }
 }

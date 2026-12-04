@@ -132,14 +132,25 @@ export async function changeRideStatus(
 
 // Motorista envia o orçamento: aguardando_orcamento -> aguardando_confirmacao.
 // Avisa o passageiro (in-app na transação; e-mail depois do commit).
-export async function quoteRide(ride: Ride, valor: number) {
+// Custos informados na calculadora do orçamento (todos opcionais).
+export interface CustosOrcamento {
+  consumoMedio?: number | Prisma.Decimal;
+  combustivelPreco?: number;
+  pedagio?: number;
+  precoKm?: number;
+}
+
+export async function quoteRide(ride: Ride, valor: number, custos: CustosOrcamento = {}) {
   let aviso: { userId: string; titulo: string; corpo: string } | undefined;
 
+  // Só sobrescreve o que veio; o resto continua como estava na corrida.
+  const novos = Object.fromEntries(Object.entries(custos).filter(([, v]) => v !== undefined)) as CustosOrcamento;
+
   const updated = await prisma.$transaction(async (tx) => {
-    // Com o preço definido, o lucro é recalculado no servidor.
+    // Com o preço e os custos definidos, o lucro é recalculado no servidor.
     const { count } = await tx.ride.updateMany({
       where: { id: ride.id, status: 'aguardando_orcamento' },
-      data: { valor, status: 'aguardando_confirmacao', ...calcularFinanceiro({ ...ride, valor }) },
+      data: { valor, status: 'aguardando_confirmacao', ...novos, ...calcularFinanceiro({ ...ride, ...novos, valor }) },
     });
     if (count === 0) return null;
 

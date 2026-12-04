@@ -253,6 +253,59 @@ test('sugestões de endereço: valida o texto; sem chave do Google devolve lista
   assert.deepEqual(r.body, { sugestoes: [] });
 });
 
+// Calculadora do orçamento: custos informados entram no lucro calculado no servidor.
+test('orçamento com custos: lucro = valor − combustível − pedágio (consumo do veículo se não vier)', async () => {
+  const { body } = await pedir(pedido({ distanciaKm: 100 }));
+  const r = await api('PUT', `/api/rides/${body.rideId}/quote`, {
+    token: driver.token, body: { valor: 200, consumoMedio: 10, combustivelPreco: 6, pedagio: 20, precoKm: 2 },
+  });
+  assert.equal(r.status, 200, JSON.stringify(r.body));
+  assert.equal(r.body.custoCombustivel, 60); // 100 km ÷ 10 km/l × R$ 6
+  assert.equal(r.body.custoTotal, 80);
+  assert.equal(r.body.lucroLiquido, 120);
+  assert.equal(r.body.pedagio, 20);
+  assert.equal(r.body.precoKm, 2);
+
+  // Só o valor: sem custos, lucro = valor (comportamento anterior continua valendo)
+  const b = await pedir(pedido());
+  const s = await orcar(b.body.rideId, 90);
+  assert.equal(s.body.lucroLiquido, 90);
+
+  // Custo inválido -> 422
+  const c = await pedir(pedido());
+  assert.equal((await api('PUT', `/api/rides/${c.body.rideId}/quote`, { token: driver.token, body: { valor: 50, consumoMedio: 0 } })).status, 422);
+});
+
+test('estimativa de rota: só o motorista da corrida; sem chave do Google -> 502', async () => {
+  const { body } = await pedir(pedido());
+  const outro = await signup('motorista', 'OutroMotorista');
+  assert.equal((await api('GET', `/api/rides/${body.rideId}/estimate`, { token: outro.token })).status, 403);
+  assert.equal((await api('GET', `/api/rides/${body.rideId}/estimate`, { token: driver.token })).status, 502);
+  assert.equal((await api('GET', `/api/rides/${body.rideId}/estimate`)).status, 401);
+});
+
+test('motorista cancela corrida do WhatsApp: o n8n recebe "corrida_cancelada"', async () => {
+  const { body } = await pedir(pedido());
+  await orcar(body.rideId);
+  const r = await api('PUT', `/api/rides/${body.rideId}/status`, { token: driver.token, body: { status: 'cancelada' } });
+  assert.equal(r.status, 200, JSON.stringify(r.body));
+  let w;
+  for (let i = 0; i < 50 && !w; i++) {
+    w = recebidos.find((x) => x.body.rideId === body.rideId && x.body.evento === 'corrida_cancelada');
+    if (!w) await new Promise((ok) => setTimeout(ok, 40));
+  }
+  assert.ok(w, 'webhook de cancelamento não foi chamado');
+  assert.equal(w!.body.telefone, TEL);
+  assert.equal(w!.body.codigo, body.codigo);
+});
+
+test('recusa do próprio passageiro pelo WhatsApp não gera aviso de cancelamento', async () => {
+  const { body } = await pedir(pedido());
+  await responder(body.rideId, 'recusar');
+  await new Promise((ok) => setTimeout(ok, 300));
+  assert.equal(recebidos.some((x) => x.body.rideId === body.rideId && x.body.evento === 'corrida_cancelada'), false);
+});
+
 test('resposta inválida, corrida inexistente ou id malformado', async () => {
   const { body } = await pedir(pedido());
   assert.equal((await responder(body.rideId, 'talvez')).status, 422);

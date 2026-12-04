@@ -69,6 +69,13 @@ export async function computeRoutes(
 // Usada pela integração WhatsApp, onde o passageiro digita os endereços.
 // Retorna null se não houver chave, se o Google falhar ou não achar rota.
 export async function distanceByAddress(origem: string, destino: string): Promise<number | null> {
+    return (await routeByAddress(origem, destino))?.distanceKm ?? null;
+}
+
+// Rota principal entre dois endereços em texto: km, minutos e pedágio estimado (R$).
+// Usada pelo WhatsApp (distância) e pela calculadora do orçamento (pedágio).
+// Retorna null se não houver chave, se o Google falhar ou não achar rota.
+export async function routeByAddress(origem: string, destino: string): Promise<{ distanceKm: number; durationMin: number; tollBRL: number | null } | null> {
     const key = process.env.GOOGLE_MAPS_API_KEY;
     if (!key) return null;
     try {
@@ -77,12 +84,13 @@ export async function distanceByAddress(origem: string, destino: string): Promis
             headers: {
                 'Content-Type': 'application/json',
                 'X-Goog-Api-Key': key,
-                'X-Goog-FieldMask': 'routes.distanceMeters',
+                'X-Goog-FieldMask': 'routes.distanceMeters,routes.duration,routes.travelAdvisory.tollInfo',
             },
             body: JSON.stringify({
                 origin: { address: origem },
                 destination: { address: destino },
                 travelMode: 'DRIVE',
+                extraComputations: ['TOLLS'],
                 languageCode: 'pt-BR',
                 regionCode: 'BR',
             }),
@@ -93,8 +101,15 @@ export async function distanceByAddress(origem: string, destino: string): Promis
             return null;
         }
         const json: any = await resp.json();
-        const metros = json.routes?.[0]?.distanceMeters;
-        return metros ? Math.round(metros / 10) / 100 : null;
+        const r = json.routes?.[0];
+        if (!r?.distanceMeters) return null;
+        const price = r.travelAdvisory?.tollInfo?.estimatedPrice?.[0];
+        return {
+            distanceKm: Math.round(r.distanceMeters / 10) / 100,
+            durationMin: Math.round(parseInt(String(r.duration ?? '0'), 10) / 60),
+            // Sem tollInfo = rota sem pedágio (0); tollInfo sem preço = tem pedágio, valor desconhecido (null).
+            tollBRL: price ? Math.round((parseFloat(price.units ?? '0') + (price.nanos ?? 0) / 1e9) * 100) / 100 : (r.travelAdvisory?.tollInfo ? null : 0),
+        };
     } catch (err) {
         console.error('Google Routes (endereço) falhou:', err);
         return null;

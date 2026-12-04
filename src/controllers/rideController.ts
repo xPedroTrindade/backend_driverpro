@@ -9,7 +9,8 @@ import * as rideService from '../services/rideService';
 import type { Papel } from '../services/rideService';
 import { calcularFinanceiro } from '../services/rideFinance';
 import { sendMail } from '../services/mailer';
-import { avisarOrcamento } from '../services/whatsapp';
+import { avisarOrcamento, avisarPassageiroWhatsapp } from '../services/whatsapp';
+import { routeByAddress } from '../services/maps';
 
 // HH:MM com hora e minuto válidos (o banco guarda TIME de verdade).
 const hora = z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/, 'Hora inválida. Use HH:MM.');
@@ -237,6 +238,8 @@ export const updateRideStatus = async (req: Request, res: Response): Promise<voi
     if (!updated) {
       res.status(409).json({ error: 'A corrida foi alterada por outra ação. Atualize e tente novamente.' }); return;
     }
+    // Motorista cancelou corrida de passageiro do WhatsApp: o n8n avisa (depois do commit).
+    if (status === 'cancelada' && quem.papel === 'motorista') void avisarPassageiroWhatsapp('corrida_cancelada', updated);
     res.json(serialize(updated));
   } catch (err: any) {
     if (err.name === 'ZodError') { res.status(422).json({ error: err.issues[0].message }); return; }
@@ -246,20 +249,28 @@ export const updateRideStatus = async (req: Request, res: Response): Promise<voi
 };
 
 // PUT /api/rides/:rideId/quote — motorista envia o orçamento (preço) da corrida
+// Custos opcionais da calculadora do orçamento: entram no cálculo do lucro (feito aqui no servidor).
 const quoteSchema = z.object({
   valor: z.number().positive('Informe um valor maior que zero.').max(100000, 'Valor muito alto.'),
+  consumoMedio: z.number().positive('Consumo deve ser maior que zero.').max(100).optional(),
+  combustivelPreco: z.number().nonnegative().max(100).optional(),
+  pedagio: z.number().nonnegative().max(10000).optional(),
+  precoKm: z.number().nonnegative().max(1000).optional(),
 });
 
 export const quoteRide = async (req: Request, res: Response): Promise<void> => {
   try {
-    const { valor } = quoteSchema.parse(req.body);
+    const { valor, ...custos } = quoteSchema.parse(req.body);
     const authReq = req as AuthenticatedRequest;
 
     const ride = await prisma.ride.findUnique({ where: { id: req.params.rideId as string } });
     if (!ride) { res.status(404).json({ error: 'Corrida não encontrada.' }); return; }
 
     // Confere se a corrida pertence ao motorista logado
-    const driver = await prisma.driver.findUnique({ where: { id: ride.driverId }, select: { userId: true } });
+    const driver = await prisma.driver.findUnique({
+      where: { id: ride.driverId },
+      select: { userId: true, vehicle: { select: { consumoMedio: true } } },
+    });
     if (!driver || driver.userId !== authReq.user.id) {
       res.status(403).json({ error: 'Acesso negado.' }); return;
     }
@@ -267,7 +278,9 @@ export const quoteRide = async (req: Request, res: Response): Promise<void> => {
       res.status(409).json({ error: 'Esta corrida não está aguardando orçamento.' }); return;
     }
 
-    const updated = await rideService.quoteRide(ride, valor);
+    // Sem consumo informado, vale o do veículo cadastrado (igual à criação da corrida).
+    const consumoMedio = custos.consumoMedio ?? ride.consumoMedio ?? driver.vehicle?.consumoMedio ?? undefined;
+    const updated = await rideService.quoteRide(ride, valor, { ...custos, consumoMedio });
     if (!updated) { res.status(409).json({ error: 'Esta corrida não está aguardando orçamento.' }); return; }
 
     // Passageiro do WhatsApp: o n8n envia o orçamento (depois do commit, sem bloquear).
@@ -276,6 +289,25 @@ export const quoteRide = async (req: Request, res: Response): Promise<void> => {
     res.json(serialize(updated));
   } catch (err: any) {
     if (err.name === 'ZodError') { res.status(422).json({ error: err.issues[0].message }); return; }
+    res.status(500).json({ error: 'Erro interno do servidor.' });
+  }
+};
+
+// GET /api/rides/:rideId/estimate — km, tempo e pedágio pela rota do Google entre os endereços.
+// Usado pela calculadora do orçamento (pedidos do WhatsApp chegam só com o texto dos endereços).
+export const estimateRide = async (req: Request, res: Response): Promise<void> => {
+  try {
+    const authReq = req as AuthenticatedRequest;
+    const ride = await prisma.ride.findUnique({ where: { id: req.params.rideId as string } });
+    if (!ride) { res.status(404).json({ error: 'Corrida não encontrada.' }); return; }
+    const driver = await prisma.driver.findUnique({ where: { id: ride.driverId }, select: { userId: true } });
+    if (!driver || driver.userId !== authReq.user.id) { res.status(403).json({ error: 'Acesso negado.' }); return; }
+
+    const rota = await routeByAddress(ride.origem, ride.destino);
+    if (!rota) { res.status(502).json({ error: 'Não foi possível calcular a rota agora.' }); return; }
+    res.json({ distanciaKm: rota.distanceKm, duracaoMin: rota.durationMin, pedagio: rota.tollBRL });
+  } catch (err: any) {
+    if (isInvalidId(err)) { res.status(400).json({ error: 'ID inválido.' }); return; }
     res.status(500).json({ error: 'Erro interno do servidor.' });
   }
 };
