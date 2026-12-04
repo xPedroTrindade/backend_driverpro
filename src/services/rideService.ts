@@ -47,6 +47,30 @@ export function createRide(data: Prisma.RideUncheckedCreateInput, driverUserId: 
 export type Papel = 'motorista' | 'passageiro';
 type Aviso = Omit<NotifyInput, 'rideId'>;
 
+// Motorista edita a corrida (data, hora, endereços, valor...). UPDATE condicional ao
+// status lido; o lucro é recalculado; o passageiro é avisado na mesma transação.
+// Conflito de horário cai na EXCLUDE (o controller responde 409). Null se a corrida mudou.
+export async function updateRide(ride: Ride, changes: Prisma.RideUncheckedUpdateManyInput, resumo: string) {
+  let aviso: { userId: string; titulo: string; corpo: string } | undefined;
+
+  const updated = await prisma.$transaction(async (tx) => {
+    const { count } = await tx.ride.updateMany({ where: { id: ride.id, status: ride.status }, data: changes });
+    if (count === 0) return null;
+    if (ride.passageiroId) {
+      aviso = await createNotification(tx, ride.passageiroId, {
+        tipo: 'corrida_alterada',
+        titulo: 'Corrida alterada',
+        corpo: `O motorista alterou sua corrida: ${resumo}.`,
+        rideId: ride.id,
+      });
+    }
+    return tx.ride.findUniqueOrThrow({ where: { id: ride.id } });
+  });
+
+  if (aviso) await emailUser(aviso.userId, aviso.titulo, aviso.corpo);
+  return updated;
+}
+
 // Avisos ao MOTORISTA por mudança de status.
 const AVISO_MOTORISTA: Record<StatusAlvo, (r: Ride, lucro: Prisma.Decimal) => Aviso> = {
   cancelada: (r) => ({

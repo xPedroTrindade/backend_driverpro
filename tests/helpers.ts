@@ -46,6 +46,8 @@ export async function startApi(): Promise<void> {
     user: 'postgres',
     password: 'teste',
     persistent: false, // apaga o diretório no stop()
+    // UTF-8 como no Supabase (no Windows o padrão seria WIN1252 e recusaria "→", emojis etc.)
+    initdbFlags: ['--encoding=UTF8', '--locale=C'],
     onLog: () => {},
     onError: () => {},
   });

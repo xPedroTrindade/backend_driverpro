@@ -52,14 +52,15 @@ export async function contatoPorTelefone(telefone: string, nome: string, driverI
 type Ride = Prisma.RideGetPayload<{}>;
 
 // Eventos enviados ao n8n para avisar o passageiro do WhatsApp.
-export type EventoWhatsapp = 'orcamento_enviado' | 'corrida_cancelada';
+export type EventoWhatsapp = 'orcamento_enviado' | 'corrida_cancelada' | 'corrida_alterada';
 
 // Chamado depois do commit do orçamento. Não lança erro.
 export const avisarOrcamento = (ride: Ride) => avisarPassageiroWhatsapp('orcamento_enviado', ride);
 
 // Chamado depois do commit (orçamento, cancelamento pelo motorista...). Não lança erro.
 // Só dispara para contatos do WhatsApp; passageiro do app recebe a notificação in-app.
-export async function avisarPassageiroWhatsapp(evento: EventoWhatsapp, ride: Ride): Promise<void> {
+// "mudancas": o que o motorista alterou (corrida_alterada), uma linha por item.
+export async function avisarPassageiroWhatsapp(evento: EventoWhatsapp, ride: Ride, mudancas?: string): Promise<void> {
   const url = process.env.N8N_QUOTE_WEBHOOK_URL;
   if (!url || !ride.passageiroId) return;
   try {
@@ -87,6 +88,8 @@ export async function avisarPassageiroWhatsapp(evento: EventoWhatsapp, ride: Rid
         hora: formatTime(ride.hora),
         distanciaKm: Number(ride.distanciaKm),
         valor: Number(ride.valor),
+        status: ride.status,
+        ...(mudancas ? { mudancas } : {}),
       }),
       signal: AbortSignal.timeout(5000),
     });

@@ -306,6 +306,72 @@ test('recusa do próprio passageiro pelo WhatsApp não gera aviso de cancelament
   assert.equal(recebidos.some((x) => x.body.rideId === body.rideId && x.body.evento === 'corrida_cancelada'), false);
 });
 
+// Edição da corrida pelo motorista (o cliente pediu para mudar data, hora, endereço...).
+const editar = (rideId: string, body: object, token = driver.token) =>
+  api('PUT', `/api/rides/${rideId}`, { token, body });
+
+test('motorista edita data e horário: corrida atualizada e o passageiro do WhatsApp é avisado', async () => {
+  const { body } = await pedir(pedido());
+  await orcar(body.rideId);
+  const novo = slot();
+  const r = await editar(body.rideId, { data: novo.data, hora: '16:30' });
+  assert.equal(r.status, 200, JSON.stringify(r.body));
+  assert.equal(r.body.data, novo.data);
+  assert.equal(r.body.hora, '16:30');
+  assert.equal(r.body.status, 'aguardando_confirmacao'); // editar não muda o status
+
+  let w;
+  for (let i = 0; i < 50 && !w; i++) {
+    w = recebidos.find((x) => x.body.rideId === body.rideId && x.body.evento === 'corrida_alterada');
+    if (!w) await new Promise((ok) => setTimeout(ok, 40));
+  }
+  assert.ok(w, 'webhook de alteração não foi chamado');
+  assert.equal(w!.body.hora, '16:30');
+  assert.equal(w!.body.status, 'aguardando_confirmacao');
+  assert.match(w!.body.mudancas, /horário 10:00 → 16:30/);
+});
+
+test('editar valor e pedágio recalcula o lucro; endereço novo com distância informada', async () => {
+  const { body } = await pedir(pedido({ distanciaKm: 100 }));
+  await api('PUT', `/api/rides/${body.rideId}/quote`, {
+    token: driver.token, body: { valor: 200, consumoMedio: 10, combustivelPreco: 6, pedagio: 20 },
+  });
+  let r = await editar(body.rideId, { valor: 250 });
+  assert.equal(r.body.valor, 250);
+  assert.equal(r.body.lucroLiquido, 170); // 250 − (60 combustível + 20 pedágio)
+  r = await editar(body.rideId, { pedagio: 0 });
+  assert.equal(r.body.lucroLiquido, 190);
+  r = await editar(body.rideId, { destino: 'Rua Nova, 300', distanciaKm: 50 });
+  assert.equal(r.status, 200, JSON.stringify(r.body));
+  assert.equal(r.body.destino, 'Rua Nova, 300');
+  assert.equal(r.body.distanciaKm, 50);
+  assert.equal(r.body.lucroLiquido, 220); // 250 − 30 de combustível
+});
+
+test('editar: regras (data passada, folga, horário ocupado, sem orçamento, finalizada, outro motorista)', async () => {
+  const { body } = await pedir(pedido());
+  assert.equal((await editar(body.rideId, {})).status, 422);
+  assert.equal((await editar(body.rideId, { data: '2020-01-01' })).status, 422);
+  // Valor antes do orçamento: usa o fluxo de orçamento
+  assert.equal((await editar(body.rideId, { valor: 99 })).status, 422);
+  // Folga cadastrada em 2031-06-01..03 (teste anterior)
+  assert.equal((await editar(body.rideId, { data: '2031-06-02' })).status, 409);
+  // Horário já ocupado por outra corrida ativa
+  const ocupado = slot();
+  assert.equal((await pedir(pedido(ocupado))).status, 201);
+  const conflito = await editar(body.rideId, ocupado);
+  assert.equal(conflito.status, 409);
+  assert.match(conflito.body.error, /horário/);
+  // Outro motorista não edita
+  const outro = await signup('motorista', 'Intruso');
+  assert.equal((await editar(body.rideId, { hora: '11:00' }, outro.token)).status, 403);
+  // Cancelada não edita mais
+  await responder(body.rideId, 'recusar');
+  assert.equal((await editar(body.rideId, { hora: '11:00' })).status, 409);
+  // Sem login
+  assert.equal((await api('PUT', `/api/rides/${body.rideId}`, { body: { hora: '11:00' } })).status, 401);
+});
+
 test('resposta inválida, corrida inexistente ou id malformado', async () => {
   const { body } = await pedir(pedido());
   assert.equal((await responder(body.rideId, 'talvez')).status, 422);

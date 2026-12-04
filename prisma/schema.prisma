@@ -38,6 +38,7 @@ enum NotificationTipo {
   corrida_concluida
   orcamento_recebido
   corrida_confirmada
+  corrida_alterada
 }
 
 enum PeriodoMotivo {

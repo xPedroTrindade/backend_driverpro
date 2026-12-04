@@ -11,6 +11,7 @@ import { calcularFinanceiro } from '../services/rideFinance';
 import { sendMail } from '../services/mailer';
 import { avisarOrcamento, avisarPassageiroWhatsapp } from '../services/whatsapp';
 import { routeByAddress } from '../services/maps';
+import { hojeBrasil } from '../lib/time';
 
 // HH:MM com hora e minuto válidos (o banco guarda TIME de verdade).
 const hora = z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/, 'Hora inválida. Use HH:MM.');
@@ -289,6 +290,102 @@ export const quoteRide = async (req: Request, res: Response): Promise<void> => {
     res.json(serialize(updated));
   } catch (err: any) {
     if (err.name === 'ZodError') { res.status(422).json({ error: err.issues[0].message }); return; }
+    res.status(500).json({ error: 'Erro interno do servidor.' });
+  }
+};
+
+// PUT /api/rides/:rideId — motorista edita a corrida (o cliente pediu para mudar data, hora, endereço...).
+// Só antes de começar. Data passada -> 422; folga ou horário ocupado -> 409; endereço novo
+// recalcula a distância pelo Google (se não vier); o lucro é sempre recalculado no servidor.
+const EDITAVEIS: RideStatus[] = ['aguardando_orcamento', 'aguardando_confirmacao', 'confirmada'];
+
+const editRideSchema = z.object({
+  passageiroNome: z.string().trim().min(2).max(120).optional(),
+  origem: z.string().trim().min(3, 'Informe a origem.').optional(),
+  destino: z.string().trim().min(3, 'Informe o destino.').optional(),
+  distanciaKm: z.number().positive().max(10000).optional(),
+  data: z.string().date('Data inválida. Use YYYY-MM-DD.').optional(),
+  hora: hora.optional(),
+  valor: z.number().positive('Informe um valor maior que zero.').max(100000).optional(),
+  pedagio: z.number().nonnegative().max(10000).optional(),
+}).refine((d) => Object.values(d).some((v) => v !== undefined), { message: 'Nada para alterar.' });
+
+const brData = (iso: string) => iso.split('-').reverse().join('/');
+
+export const editRide = async (req: Request, res: Response): Promise<void> => {
+  try {
+    const input = editRideSchema.parse(req.body);
+    const authReq = req as AuthenticatedRequest;
+
+    const ride = await prisma.ride.findUnique({ where: { id: req.params.rideId as string } });
+    if (!ride) { res.status(404).json({ error: 'Corrida não encontrada.' }); return; }
+    const driver = await prisma.driver.findUnique({ where: { id: ride.driverId }, select: { userId: true } });
+    if (!driver || driver.userId !== authReq.user.id) { res.status(403).json({ error: 'Acesso negado.' }); return; }
+
+    if (!EDITAVEIS.includes(ride.status)) {
+      res.status(409).json({ error: 'Só dá para editar corridas que ainda não começaram.', status: ride.status }); return;
+    }
+    if (input.valor !== undefined && ride.status === 'aguardando_orcamento') {
+      res.status(422).json({ error: 'Esta corrida ainda não tem orçamento: envie o valor pelo orçamento.' }); return;
+    }
+
+    // Só o que mudou de verdade entra no resumo e no UPDATE.
+    const atual = serialize(ride) as any;
+    const mudou = (k: keyof typeof input) => input[k] !== undefined && input[k] !== atual[k];
+    const resumo: string[] = [];
+    const changes: Record<string, unknown> = {};
+
+    if (mudou('passageiroNome')) changes.passageiroNome = input.passageiroNome;
+    if (mudou('data')) {
+      if (input.data! < hojeBrasil()) { res.status(422).json({ error: 'A data já passou.' }); return; }
+      const folga = await prisma.unavailablePeriod.findFirst({
+        where: { driverId: ride.driverId, dataInicio: { lte: parseDate(input.data!) }, dataFim: { gte: parseDate(input.data!) } },
+        select: { id: true },
+      });
+      if (folga) { res.status(409).json({ error: 'Você está indisponível nesta data (folga cadastrada).' }); return; }
+      changes.data = parseDate(input.data!);
+      resumo.push(`data ${brData(atual.data)} → ${brData(input.data!)}`);
+    }
+    if (mudou('hora')) { changes.hora = parseTime(input.hora!); resumo.push(`horário ${atual.hora} → ${input.hora}`); }
+    if (mudou('origem')) { changes.origem = input.origem; resumo.push(`partida: ${input.origem}`); }
+    if (mudou('destino')) { changes.destino = input.destino; resumo.push(`destino: ${input.destino}`); }
+
+    // Endereço novo: distância nova (a informada ou a da rota do Google).
+    let distanciaKm = Number(ride.distanciaKm);
+    if (input.distanciaKm !== undefined) distanciaKm = input.distanciaKm;
+    else if (changes.origem || changes.destino) {
+      const rota = await routeByAddress(input.origem ?? ride.origem, input.destino ?? ride.destino);
+      if (!rota) { res.status(422).json({ error: 'Não consegui calcular a distância do novo endereço. Confira os endereços.' }); return; }
+      distanciaKm = rota.distanceKm;
+    }
+    if (distanciaKm !== Number(ride.distanciaKm)) changes.distanciaKm = distanciaKm;
+
+    if (mudou('valor')) { changes.valor = input.valor; resumo.push(`valor R$ ${Number(ride.valor).toFixed(2).replace('.', ',')} → R$ ${input.valor!.toFixed(2).replace('.', ',')}`); }
+    if (mudou('pedagio')) changes.pedagio = input.pedagio;
+
+    if (Object.keys(changes).length === 0) { res.json(serialize(ride)); return; }
+
+    // Lucro recalculado com os valores finais (distância, valor e pedágio novos).
+    if (ride.status !== 'aguardando_orcamento') {
+      Object.assign(changes, calcularFinanceiro({
+        ...ride,
+        distanciaKm,
+        valor: (changes.valor as number | undefined) ?? ride.valor,
+        pedagio: (changes.pedagio as number | undefined) ?? ride.pedagio,
+      }));
+    }
+
+    const updated = await rideService.updateRide(ride, changes, resumo.join(', ') || 'detalhes da corrida');
+    if (!updated) { res.status(409).json({ error: 'A corrida foi alterada por outra ação. Atualize e tente novamente.' }); return; }
+
+    // Passageiro do WhatsApp recebe a corrida atualizada (depois do commit).
+    if (resumo.length) void avisarPassageiroWhatsapp('corrida_alterada', updated, resumo.join('\n'));
+    res.json(serialize(updated));
+  } catch (err: any) {
+    if (err.name === 'ZodError') { res.status(422).json({ error: err.issues[0].message }); return; }
+    if (isExclusionViolation(err)) { res.status(409).json({ error: HORARIO_OCUPADO }); return; }
+    if (isInvalidId(err)) { res.status(400).json({ error: 'ID inválido.' }); return; }
+    console.error('Erro ao editar corrida:', err);
     res.status(500).json({ error: 'Erro interno do servidor.' });
   }
 };
